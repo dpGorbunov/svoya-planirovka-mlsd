@@ -18,3 +18,19 @@ ML-части (список может измениться по ходу кур
 | 3D-модель товара | По ссылке на товар Ozon или Яндекс Маркета построить 3D-модель по фото и подогнать её под габариты из карточки |
 
 Дизайн-документ: [docs/ml_system_design_doc.md](docs/ml_system_design_doc.md).
+
+## Распознавание плана (ДЗ 3)
+
+Ноутбук с обучением и оценкой - `notebooks/model.ipynb`, код - `train/`. Порядок запуска:
+
+1. `train/layouts.py` - группы одинаковых планировок; `train/mirror.py` - зеркальные копии обучающих чертежей;
+   `train/make_coco.py` - данные для модели по делению из `data/split.csv`.
+2. `train/setup_env.sbatch`, `train/build_ops_cluster.sbatch` - окружение на кластере (Slurm);
+   `train/smoke.sbatch` - проверка на малом наборе.
+3. `train/train.sbatch` - обучение; `train/val_all.sbatch`, `train/val_finalize.sbatch` - оценка эпох на валидации
+   и выбор лучшей.
+4. `train/eval_test.sbatch` - тест: предсказания модели, бейзлайн (`train/rules_baseline.py`), общие шаги
+   (`train/postprocess.py`) и метрики диздока (`train/doc_metrics.py`); `train/ref_check.sbatch` - те же шаги на
+   разметке.
+
+Картинки, разметка и веса в репозиторий не выкладываются; логи и отчёты обучения пишутся в `runs/` (git-ignored).

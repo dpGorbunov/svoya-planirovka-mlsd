@@ -1,0 +1,455 @@
+diff --git a/datasets/__init__.py b/datasets/__init__.py
+index 956e355..600b747 100644
+--- a/datasets/__init__.py
++++ b/datasets/__init__.py
+@@ -2,7 +2,7 @@ from .poly_data import build as build_poly
+ 
+ 
+ def build_dataset(image_set, args):
+-    if args.dataset_name in ["stru3d", "cubicasa", "waffle", "r2g"]:
++    if args.dataset_name in ["stru3d", "cubicasa", "waffle", "r2g", "pik"]:
+         print(f"Build {args.dataset_name} {image_set} dataset")
+         return build_poly(image_set, args)
+     raise ValueError(f"dataset {args.dataset_name} not supported")
+diff --git a/datasets/poly_data.py b/datasets/poly_data.py
+index b1f03c3..d463583 100644
+--- a/datasets/poly_data.py
++++ b/datasets/poly_data.py
+@@ -13,7 +13,10 @@ from torch.utils.data import Dataset
+ 
+ from datasets.data_utils import sort_polygons
+ from datasets.discrete_tokenizer import DiscreteTokenizer
+-from datasets.transforms import ResizeAndPad
++from datasets.transforms import RandomScalePlace, ResizeAndPad
++
++KEEP_ORDER = {14, 15, 16}  # pik doors: the corner order encodes the hinge and the swing side, never re-sorted
++NO_DIGITS = [10, 10, 10]
+ from detectron2.data import transforms as T
+ from detectron2.data.detection_utils import annotations_to_instances, transform_instance_annotations
+ from detectron2.structures import BoxMode
+@@ -30,6 +33,7 @@ class TokenType(Enum):
+ 
+ 
+ WD_INDEX = {
++    "pik": [14, 15, 16, 17],
+     "stru3d": [16, 17],
+     "cubicasa": [9, 10],
+     "waffle": [],
+@@ -235,13 +239,21 @@ class ConvertToCocoDict(object):
+             ]
+             # resort corners after augmentation: so that all corners start from upper-left counterclockwise
+             for anno in annos:
+-                anno["segmentation"][0] = resort_corners(anno["segmentation"][0])
++                if anno.get("category_id") not in KEEP_ORDER:
++                    anno["segmentation"][0] = resort_corners(anno["segmentation"][0])
+ 
+             record["instances"] = annotations_to_instances(annos, (h, w), mask_format=self.mask_format)
++            probe = transforms.apply_coords(np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float32))
++            aug_scale = float(np.linalg.norm(probe[1] - probe[0]) / 100.0)
++            target = annos
+ 
+         #### NEW ####
+         if self.image_normalize is not None:
+             record["image"] = self.image_normalize(record["image"])
++        m_per_px = next((a["m_per_px"] for a in target if a.get("m_per_px")), None)
++        if self.augmentations is None:
++            aug_scale = 1.0
++        record["target_scale"] = torch.tensor(math.log(m_per_px / aug_scale * 1000.0) if m_per_px else 0.0, dtype=torch.float32)
+ 
+         # convert polygons to sequences
+         if self.poly2seq:
+@@ -249,21 +261,23 @@ class ConvertToCocoDict(object):
+             if not hasattr(record["instances"], "gt_masks"):
+                 polygons = [np.array([[0.0, 0.0]])]
+                 polygons_label = [self.semantic_classes - 1]  # dummy class
++                polygons_digits = [NO_DIGITS]
+             else:
+                 polygons = [
+                     np.clip(np.array(inst).reshape(-1, 2) / (w - 1), 0, 1)
+                     for inst in record["instances"].gt_masks.polygons
+                 ]
+                 polygons_label = [inst.item() for inst in record["instances"].gt_classes]
++                polygons_digits = [list(a.get("digits", NO_DIGITS)) for a in target][: len(polygons)]
+             record.update(
+                 self._get_bilinear_interpolation_coeffs(
+-                    polygons, polygons_label, self.add_cls_token, self.per_token_class
++                    polygons, polygons_label, self.add_cls_token, self.per_token_class, polygons_digits
+                 )
+             )
+ 
+         return record
+ 
+-    def _get_bilinear_interpolation_coeffs(self, polygons, polygons_label, add_cls_token=False, per_token_class=False):
++    def _get_bilinear_interpolation_coeffs(self, polygons, polygons_label, add_cls_token=False, per_token_class=False, polygons_digits=None):
+         num_bins = self.tokenizer.num_bins
+         quant_poly = [poly * (num_bins - 1) for poly in polygons]
+         index11 = [[math.floor(p[0]) * num_bins + math.floor(p[1]) for p in poly] for poly in quant_poly]
+@@ -387,8 +401,9 @@ class ConvertToCocoDictWithOrder_plus(ConvertToCocoDict):
+         self.random_drop_rate = random_drop_rate
+         self.tokenizer = DiscreteTokenizer(add_cls=add_cls_token, **kwargs)
+ 
+-    def _get_bilinear_interpolation_coeffs(self, polygons, polygons_label, add_cls_token=False, per_token_class=False):
++    def _get_bilinear_interpolation_coeffs(self, polygons, polygons_label, add_cls_token=False, per_token_class=False, polygons_digits=None):
+         num_bins = self.tokenizer.num_bins
++        polygons_digits = list(polygons_digits) if polygons_digits else [NO_DIGITS] * len(polygons)
+         room_indices = [
+             poly_idx
+             for poly_idx, poly_label in enumerate(polygons_label)
+@@ -417,6 +432,7 @@ class ConvertToCocoDictWithOrder_plus(ConvertToCocoDict):
+ 
+         polygons = [polygons[i] for i in combined_indices]
+         polygons_label = [polygons_label[i] for i in combined_indices]
++        polygons_digits = [polygons_digits[i] for i in combined_indices]
+ 
+         quant_poly = [poly * (num_bins - 1) for poly in polygons]
+         index11 = [[math.floor(p[0]) * num_bins + math.floor(p[1]) for p in poly] for poly in quant_poly]
+@@ -496,7 +512,18 @@ class ConvertToCocoDictWithOrder_plus(ConvertToCocoDict):
+ 
+         target_polygon_labels = torch.tensor(target_polygon_labels, dtype=torch.long)
+ 
++        target_polygon_digits = []
++        if not per_token_class:
++            target_polygon_digits = [list(polygons_digits[i]) for i in poly_indices]
++        else:
++            for i in poly_indices:
++                target_polygon_digits.extend([list(polygons_digits[i])] * len(quant_poly[i]))
++                target_polygon_digits.append([-1, -1, -1])  # <sep> / <eos>
++        target_polygon_digits = target_polygon_digits[: self.tokenizer.seq_len]
++        target_polygon_digits.extend([[-1, -1, -1]] * (self.tokenizer.seq_len - len(target_polygon_digits)))
++        target_polygon_digits = torch.tensor(target_polygon_digits, dtype=torch.long)
+         return {
++            "target_polygon_digits": target_polygon_digits,
+             "delta_x1": delta_x1,
+             "delta_x2": delta_x2,
+             "delta_y1": delta_y1,
+@@ -516,11 +543,18 @@ class ConvertToCocoDictWithOrder_plus(ConvertToCocoDict):
+ def make_poly_transforms(dataset_name, image_set, image_size=256, disable_image_transform=False):
+ 
+     trans_list = []
+-    if dataset_name in ["cubicasa", "waffle"] or (dataset_name == "r2g" and image_size != 512):
+-        trans_list = [ResizeAndPad((image_size, image_size), pad_value=255)]
++    if dataset_name in ["cubicasa", "waffle", "pik"] or (dataset_name == "r2g" and image_size != 512):
++        trans_list = [ResizeAndPad((image_size, image_size), pad_value=247 if dataset_name == "pik" else 255)]  # pik: the paper colour
+ 
+     if image_set == "train":
+-        if not disable_image_transform:
++        if not disable_image_transform and dataset_name == "pik":  # no flips: the digits would mirror
++            trans_list.extend(
++                [
++                    RandomScalePlace(image_size),
++                    T.RandomRotation([0.0, 90.0, 180.0, 270.0], expand=False, center=None, sample_style="choice"),
++                ]
++            )
++        elif not disable_image_transform:
+             trans_list.extend(
+                 [
+                     T.RandomFlip(prob=0.5, horizontal=True, vertical=False),
+diff --git a/datasets/transforms.py b/datasets/transforms.py
+index b245909..0c57060 100644
+--- a/datasets/transforms.py
++++ b/datasets/transforms.py
+@@ -1,3 +1,4 @@
++import numpy as np
+ from PIL import Image
+ 
+ from detectron2.data import transforms as T
+@@ -44,3 +45,22 @@ class ResizeAndPad(T.Augmentation):
+         pad_t = T.PadTransform(left, top, pad_w - left, pad_h - top, new_h, new_w, pad_value=self.pad_value)
+ 
+         return T.TransformList([resize_t, pad_t])
++
++
++class RandomScalePlace(T.Augmentation):
++    """The drawing at 60-100% of its size, placed at random inside the same square frame; the paper colour fills
++    the rest. Runs after ResizeAndPad on the square picture."""
++
++    def __init__(self, size, lo=0.6, hi=1.0, pad_value=247):
++        super().__init__()
++        self.size, self.lo, self.hi, self.pad_value = size, lo, hi, pad_value
++
++    def get_transform(self, img):
++        h, w = img.shape[:2]
++        f = float(np.random.uniform(self.lo, self.hi))
++        new_h, new_w = max(1, int(h * f)), max(1, int(w * f))
++        resize_t = T.ResizeTransform(h, w, new_h, new_w, Image.BICUBIC)
++        pad_h, pad_w = self.size - new_h, self.size - new_w
++        top, left = int(np.random.randint(0, pad_h + 1)), int(np.random.randint(0, pad_w + 1))
++        pad_t = T.PadTransform(left, top, pad_w - left, pad_h - top, new_h, new_w, pad_value=self.pad_value)
++        return T.TransformList([resize_t, pad_t])
+diff --git a/engine.py b/engine.py
+index 583d6d0..653cb57 100644
+--- a/engine.py
++++ b/engine.py
+@@ -36,6 +36,13 @@ options = MCSSOptions()
+ opts = options.parse()
+ 
+ 
++STOP_REQUESTED = False  # svoya-ml: выставляется по SIGUSR1 (main_ddp.py)
++
++
++class TrainingInterrupted(Exception):
++    """Обучение остановлено посреди эпохи, чтобы освободить видеокарту."""
++
++
+ def train_one_epoch(
+     model: torch.nn.Module,
+     criterion: torch.nn.Module,
+@@ -78,6 +85,8 @@ def train_one_epoch(
+     model_obj = model if not hasattr(model, "module") else model.module
+ 
+     for batched_inputs, batched_extras in metric_logger.log_every(data_loader, print_freq, header):
++        if STOP_REQUESTED:
++            raise TrainingInterrupted()
+         samples = [x["image"].to(device) for x in batched_inputs]
+         gt_instances = [x["instances"].to(device) for x in batched_inputs]
+         if not poly2seq:
+@@ -179,6 +188,8 @@ def evaluate(
+ 
+     if dataset_name == "stru3d":
+         door_window_index = [16, 17]
++    elif dataset_name == "pik":
++        door_window_index = [14, 15, 16, 17]
+     elif dataset_name == "cubicasa":
+         door_window_index = [10, 9]
+     else:
+@@ -592,6 +603,8 @@ def evaluate_floor(
+ 
+     if dataset_name == "stru3d":
+         door_window_index = [16, 17]
++    elif dataset_name == "pik":
++        door_window_index = [14, 15, 16, 17]
+     elif dataset_name == "cubicasa":
+         door_window_index = [10, 9]
+     elif dataset_name == "waffle":
+diff --git a/main_ddp.py b/main_ddp.py
+index b8a62e7..0ceadc5 100644
+--- a/main_ddp.py
++++ b/main_ddp.py
+@@ -1,4 +1,5 @@
+ import argparse
++import sys
+ import copy
+ import datetime
+ import json
+@@ -244,6 +245,8 @@ def main(args):
+             token_labels = torch.stack([item["token_labels"] for item in batch], dim=0)
+             mask = torch.stack([item["mask"] for item in batch], dim=0)
+             target_polygon_labels = torch.stack([item["target_polygon_labels"] for item in batch], dim=0)
++            target_polygon_digits = torch.stack([item["target_polygon_digits"] for item in batch], dim=0)
++            target_scale = torch.stack([item["target_scale"] for item in batch], dim=0)
+             # input_polygon_labels = torch.stack([item['input_polygon_labels'] for item in batch], dim=0)
+ 
+             # Delete the keys from the batch
+@@ -260,6 +263,8 @@ def main(args):
+                 del item["token_labels"]
+                 del item["mask"]
+                 del item["target_polygon_labels"]
++                del item["target_polygon_digits"]
++                del item["target_scale"]
+                 # del item['input_polygon_labels']
+ 
+             # Return the concatenated batch
+@@ -276,6 +281,8 @@ def main(args):
+                 "token_labels": token_labels,
+                 "mask": mask,
+                 "target_polygon_labels": target_polygon_labels,
++                "target_polygon_digits": target_polygon_digits,
++                "target_scale": target_scale,
+                 # 'input_polygon_labels': input_polygon_labels,
+             }
+ 
+@@ -372,7 +379,7 @@ def main(args):
+ 
+     output_dir = Path(args.output_dir)
+     if args.resume and os.path.exists(args.resume):
+-        checkpoint = torch.load(args.resume, map_location="cpu")
++        checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
+         for key, value in checkpoint["model"].items():
+             if key.startswith("module."):
+                 checkpoint[key[7:]] = checkpoint["model"][key]
+@@ -415,7 +422,7 @@ def main(args):
+         dist.barrier()
+ 
+     if args.start_from_checkpoint:
+-        checkpoint = torch.load(args.start_from_checkpoint, map_location="cpu")["model"]
++        checkpoint = torch.load(args.start_from_checkpoint, map_location="cpu", weights_only=False)["model"]
+         for key, value in checkpoint.items():
+             if key.startswith("class_embed"):
+                 if checkpoint[key].size(0) != model.module.num_classes:
+@@ -463,6 +470,11 @@ def main(args):
+                     else:
+                         checkpoint[key] = checkpoint[key].repeat((diff_scale,))
+ 
++        own = model.module.state_dict()  # a start checkpoint with other heads: keep what matches by name and shape
++        checkpoint = {(k[7:] if k.startswith("module.") else k): v for k, v in checkpoint.items()}
++        dropped = [k for k, v in checkpoint.items() if k not in own or own[k].shape != v.shape]
++        print("start_from_checkpoint: dropped", dropped)
++        checkpoint = {k: v for k, v in checkpoint.items() if k not in dropped}
+         missing_keys, unexpected_keys = model.module.load_state_dict(checkpoint, strict=False)
+         unexpected_keys = [k for k in unexpected_keys if not (k.endswith("total_params") or k.endswith("total_ops"))]
+         if len(missing_keys) > 0:
+@@ -475,22 +487,39 @@ def main(args):
+     utils.update_ema(ema, model.module, decay=0)  # Ensure EMA is initialized with synced weights
+     ema.eval()
+ 
++    import signal
++    import engine as _engine
++
++    def _request_stop(signum, frame):
++        _engine.STOP_REQUESTED = True
++
++    signal.signal(signal.SIGUSR1, _request_stop)
+     print("Start training")
+     start_time = time.time()
+     for epoch in range(args.start_epoch, args.epochs):
+         sampler_train.set_epoch(epoch)
+-        train_stats = train_one_epoch(
+-            model,
+-            criterion,
+-            data_loader_train,
+-            optimizer,
+-            device,
+-            epoch,
+-            args.clip_max_norm,
+-            args.poly2seq,
+-            ema_model=ema,
+-            drop_rate=args.random_drop_rate,
+-        )
++        try:
++            train_stats = train_one_epoch(
++                model,
++                criterion,
++                data_loader_train,
++                optimizer,
++                device,
++                epoch,
++                args.clip_max_norm,
++                args.poly2seq,
++                ema_model=ema,
++                drop_rate=args.random_drop_rate,
++            )
++        except _engine.TrainingInterrupted:
++            if rank == 0:
++                torch.save({"model": model.module.state_dict(), "ema": ema.state_dict(), "optimizer": optimizer.state_dict(),
++                            "lr_scheduler": None if lr_scheduler is None else lr_scheduler.state_dict(),
++                            "epoch": epoch - 1, "args": args}, output_dir / "checkpoint.pth.tmp")
++                os.replace(output_dir / "checkpoint.pth.tmp", output_dir / "checkpoint.pth")
++                print(f"INTERRUPTED in epoch {epoch}: weights saved, resume repeats this epoch", flush=True)
++            dist.destroy_process_group()
++            sys.exit(0)
+         if lr_scheduler is not None:
+             lr_scheduler.step()
+ 
+diff --git a/models/ops/functions/ms_deform_attn_func.py b/models/ops/functions/ms_deform_attn_func.py
+index 8c5df8c..f630409 100644
+--- a/models/ops/functions/ms_deform_attn_func.py
++++ b/models/ops/functions/ms_deform_attn_func.py
+@@ -15,7 +15,10 @@ import torch.nn.functional as F
+ from torch.autograd import Function
+ from torch.autograd.function import once_differentiable
+ 
+-import MultiScaleDeformableAttention as MSDA
++try:  # svoya-ml: CUDA-модуль нужен только на видеокарте; на процессоре работает ms_deform_attn_core_pytorch
++    import MultiScaleDeformableAttention as MSDA
++except ImportError:
++    MSDA = None
+ 
+ 
+ class MSDeformAttnFunction(Function):
+diff --git a/models/ops/modules/ms_deform_attn.py b/models/ops/modules/ms_deform_attn.py
+index d22d241..f8d649b 100644
+--- a/models/ops/modules/ms_deform_attn.py
++++ b/models/ops/modules/ms_deform_attn.py
+@@ -19,6 +19,7 @@ import torch.nn.functional as F
+ from torch.nn.init import xavier_uniform_, constant_
+ 
+ from ..functions import MSDeformAttnFunction
++from ..functions.ms_deform_attn_func import MSDA, ms_deform_attn_core_pytorch
+ 
+ 
+ def _is_power_of_2(n):
+@@ -121,7 +122,10 @@ class MSDeformAttn(nn.Module):
+         else:
+             offset_normalizer = torch.stack([input_spatial_shapes[..., 1], input_spatial_shapes[..., 0]], -1)
+             sampling_locations = sampling_offsets / offset_normalizer[None, None, None, :, None, :]
+-        output = MSDeformAttnFunction.apply(
++        if not value.is_cuda or MSDA is None:  # svoya-ml: CUDA-ядро только для GPU, на CPU - эталонная реализация Deformable DETR
++            output = ms_deform_attn_core_pytorch(value, input_spatial_shapes, sampling_locations, attention_weights)
++        else:
++          output = MSDeformAttnFunction.apply(
+             value, input_spatial_shapes, input_level_start_index, sampling_locations, attention_weights, self.im2col_step)
+         output = self.output_proj(output)
+         return output
+\ No newline at end of file
+diff --git a/models/raster2seq.py b/models/raster2seq.py
+index f2852a8..22abad1 100644
+--- a/models/raster2seq.py
++++ b/models/raster2seq.py
+@@ -147,6 +147,8 @@ class Raster2Seq(nn.Module):
+         self.room_class_embed = None
+         if semantic_classes > 0:
+             self.room_class_embed = nn.Linear(hidden_dim, semantic_classes)
++            self.digit_embed = nn.Linear(hidden_dim, 33)  # the room's number: tens, units, tenths, each 0-9 or 10 = none
++            self.scale_embed = nn.Linear(hidden_dim, 1)  # log(mm per input pixel), read off the <bos> state
+             if self.inject_cls_embed:
+                 self.transformer.decoder.room_class_embed = self.room_class_embed
+ 
+@@ -234,6 +236,8 @@ class Raster2Seq(nn.Module):
+                 "pred_logits": outputs_class[-1],
+                 "pred_coords": outputs_coord[-1],
+                 "pred_room_logits": outputs_room_class,
++                "pred_digit_logits": self.digit_embed(hs[-1]).view(hs[-1].shape[0], hs[-1].shape[1], 3, 11),
++                "pred_scale": self.scale_embed(hs[-1][:, 0]).squeeze(-1),
+             }
+ 
+         if self.aux_loss:
+@@ -553,10 +557,14 @@ class Raster2Seq(nn.Module):
+         if self.room_class_embed is not None:
+             hs = torch.cat(output_hs_list, dim=1)
+             outputs_room_class = self.room_class_embed(hs)
++            outputs_digits = self.digit_embed(hs).view(hs.shape[0], hs.shape[1], 3, 11)
++            outputs_scale = self.scale_embed(hs[:, 0]).squeeze(-1)
+             out = {
+                 "pred_logits": all_cls_logits,
+                 "pred_coords": all_reg_coords,
+                 "pred_room_logits": outputs_room_class,
++                "pred_digit_logits": outputs_digits,
++                "pred_scale": outputs_scale,
+                 "gen_out": gen_out,
+                 "confidences": confidences,
+                 "seq_data": seq_data,
+@@ -682,6 +690,12 @@ class SetCriterion(nn.Module):
+                 )
+ 
+             losses = {"loss_ce": loss_ce, "loss_ce_room": loss_ce_room}
++            if "pred_digit_logits" in outputs and "target_polygon_digits" in targets:
++                dl = outputs["pred_digit_logits"]
++                dt = targets["target_polygon_digits"].to(dl.device)
++                dmask = dt[..., 0] != -1
++                losses["loss_digits"] = F.cross_entropy(dl[dmask].reshape(-1, 11), dt[dmask].reshape(-1)) if dmask.any() else dl.sum() * 0
++                losses["loss_scale"] = F.smooth_l1_loss(outputs["pred_scale"], targets["target_scale"].to(dl.device))
+ 
+         return losses
+ 
+@@ -861,6 +875,8 @@ def build(args, train=True, tokenizer=None):
+         "loss_ce": args.cls_loss_coef,
+         "loss_ce_room": args.room_cls_loss_coef,
+         "loss_coords": args.coords_loss_coef,
++        "loss_digits": 1.0,
++        "loss_scale": 1.0,
+     }
+     if args.raster_loss_coef > 0:
+         weight_dict["loss_raster"] = args.raster_loss_coef
+diff --git a/util/misc.py b/util/misc.py
+index 89a3b9e..aa6b891 100644
+--- a/util/misc.py
++++ b/util/misc.py
+@@ -529,6 +529,8 @@ def setup_wandb():
+     """
+     Set up weight and bias
+     """
++    if os.environ.get("WANDB_MODE") == "disabled":  # svoya-ml: без облака wandb, логи в log.txt
++        return
+     keys_folder = "wandb_keys"
+     if not os.path.exists(keys_folder):
+         os.mkdir(keys_folder)
