@@ -18,17 +18,6 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
-_root = sys.argv[sys.argv.index("--root") + 1]
-sys.path.insert(0, _root)
-os.chdir(_root)
-os.environ["WANDB_MODE"] = "disabled"
-import main_ddp  # noqa: E402
-from datasets.discrete_tokenizer import DiscreteTokenizer  # noqa: E402
-from datasets.poly_data import TokenType  # noqa: E402
-from datasets.transforms import ResizeAndPad  # noqa: E402
-from detectron2.data import transforms as T  # noqa: E402
-from models import build_model  # noqa: E402
-
 KINDS = "ckrhsgfbltupdo"
 DOOR = {14: "door", 15: "entrance", 16: "balcony"}
 WINDOW = 17
@@ -36,6 +25,9 @@ WINDOW = 17
 
 class Pictures(Dataset):
     def __init__(self, items, size):
+        from datasets.transforms import ResizeAndPad
+        from detectron2.data import transforms as T
+
         self.items = items
         self.t = T.AugmentationList([ResizeAndPad((size, size), pad_value=247)])
 
@@ -43,6 +35,8 @@ class Pictures(Dataset):
         return len(self.items)
 
     def __getitem__(self, i):
+        from detectron2.data import transforms as T
+
         code, path = self.items[i]
         img = np.array(Image.open(path).convert("RGB"))
         h, w = img.shape[:2]
@@ -63,6 +57,8 @@ class Pictures(Dataset):
 
 def split_tokens(tokens):
     """Polygons as lists of (x, y) in [0, 1] with their token index ranges (coords only), as _process_predictions."""
+    from datasets.poly_data import TokenType
+
     polys, cur, start = [], [], 0
     for j, t in enumerate(tokens):
         if isinstance(t, int):
@@ -133,6 +129,13 @@ def main():
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--ema", action="store_true")
     a = ap.parse_args()
+    sys.path.insert(0, str(Path(a.root).resolve()))
+    os.chdir(a.root)
+    os.environ["WANDB_MODE"] = "disabled"
+    import main_ddp
+    from datasets.discrete_tokenizer import DiscreteTokenizer
+    from models import build_model
+
     args = main_ddp.get_args_parser().parse_args(
         [
             "--dataset_name=pik",

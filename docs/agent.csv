@@ -1,0 +1,17 @@
+model,clients,sample,case,status,passed,violations,seconds,calls,usd,source,elapsed_s
+openai/gpt-6.2-sol,2,2,wardrobe,done,1,0,23.9,7,0.0946305,reported,24.422
+openai/gpt-6.2-sol,2,1,bed,done,1,0,39.1,10,0.1270771,reported,39.603
+openai/gpt-6.2-sol,2,3,bed,done,1,0,30.6,7,0.1148825,reported,55.135
+openai/gpt-6.2-sol,2,4,wardrobe,done,1,0,26.1,6,0.1026955,reported,65.852
+openai/gpt-6.2-sol,2,5,bed,done,1,0,30.8,7,0.1125948,reported,86.035
+openai/gpt-6.2-sol,2,6,wardrobe,done,1,0,26.7,6,0.0976565,reported,92.701
+openai/gpt-6.2-sol,2,7,bed,done,1,0,27.9,7,0.1091201,reported,114.038
+openai/gpt-6.2-sol,2,8,wardrobe,done,1,0,27.2,7,0.0999412,reported,119.98
+openai/gpt-6.2-sol,1,1,bed,done,1,0,34.5,8,0.114878,reported,34.972
+openai/gpt-6.2-sol,1,2,wardrobe,done,1,0,30.5,7,0.1021174,reported,65.565
+openai/gpt-6.2-sol,1,3,bed,done,1,0,27.7,7,0.1019769,reported,93.402
+openai/gpt-6.2-sol,1,4,wardrobe,done,1,0,30.1,8,0.1102039,reported,123.651
+openai/gpt-6.2-sol,1,5,bed,done,1,0,36.4,10,0.1223253,reported,160.129
+openai/gpt-6.2-sol,1,6,wardrobe,done,1,0,24.3,6,0.1008281,reported,184.532
+openai/gpt-6.2-sol,1,7,bed,done,1,0,34.0,7,0.1058469,reported,218.686
+openai/gpt-6.2-sol,1,8,wardrobe,done,1,0,30.9,7,0.1054736,reported,249.678
