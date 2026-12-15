@@ -1,0 +1,20 @@
+@startuml
+!include style.iuml
+title C3. Компоненты сервиса распознавания плана
+Container(worker, "Обработчик задач", "Python, RQ", "Сверяет план с каталогом")
+Boundary(recognition, "Распознавание", "Контейнер") {
+    Component(entry, "Обработка запроса", "FastAPI, Pillow", "Проверяет файл и формирует\nответ сервиса")
+    Component(model, "Модель Raster2Seq", "PyTorch", "Находит комнаты и проёмы")
+    Component(geometry, "Уточнение контуров", "RapidOCR, Shapely", "Читает площади и уточняет\nграницы комнат")
+    Component(check, "Проверка плана", "Python, Shapely", "Проверяет масштаб, вход\nи пересечения комнат")
+}
+Lay_R(model, geometry)
+Rel_D(worker, entry, "Отправляет изображение", "HTTP POST /predict")
+Rel_D(entry, model, "Запрашивает контуры\nкомнат и проёмы")
+Rel_D(entry, geometry, "Передаёт изображение\nи прогноз модели")
+Rel_R(geometry, check, "Передаёт контуры\nи площади")
+legend
+|<#165996> <color:white>Контейнер</color> |<#00695E> <color:white>Компонент</color> | Пунктир обозначает границу сервиса. |
+Стрелка идёт от инициатора запроса к получателю.
+endlegend
+@enduml

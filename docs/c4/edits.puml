@@ -1,0 +1,23 @@
+@startuml
+!include style.iuml
+title C3. Компоненты обработчика задач для правок и их оценки
+ContainerQueue(queue, "Очереди заданий", "Redis", "Правки, сборки и оценки")
+ContainerDb(db, "Журнал и версии", "PostgreSQL", "Статусы, расходы и оценки")
+Container(gateway, "Шлюз моделей", "Python", "Фильтрует личные данные")
+Boundary(worker, "Обработчик задач", "Контейнер") {
+    Component(edit, "Правка квартиры", "Python", "Проверяет расстановку\nдо сохранения версии")
+    Component(agent, "Вызов агента", "Python, OpenCode", "Подбирает и ставит мебель")
+    Component(judge, "Фоновая оценка", "Python", "Сверяет просьбу и ответ\nс изменениями сцены")
+}
+Rel_R(edit, agent, "Передаёт просьбу\nв свободной форме")
+Rel_D(edit, db, "Записывает итог правки", "SQL")
+Rel_D(judge, db, "Читает версии,\nпишет вердикты", "SQL")
+Rel_D(edit, queue, "Берёт правку,\nзаказывает сборку\nи оценку", "Redis")
+Rel_D(judge, queue, "Берёт задание\nна оценку", "Redis")
+Rel_U(agent, gateway, "Запрашивает\nдействие агента", "HTTP")
+Rel_U(judge, gateway, "Запрашивает\nоценку судьи", "HTTP")
+legend
+|<#165996> <color:white>Контейнер</color> |<#00695E> <color:white>Компонент</color> | Пунктир обозначает границу обработчика. |
+Стрелка идёт от инициатора запроса к получателю.
+endlegend
+@enduml

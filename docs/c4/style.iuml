@@ -1,0 +1,20 @@
+!include <C4/C4_Component>
+hide stereotype
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Arial
+skinparam titleFontColor #123452
+skinparam titleFontSize 19
+skinparam wrapWidth 245
+skinparam arrowColor #425A70
+skinparam arrowFontColor #253F58
+skinparam arrowFontSize 13
+skinparam legendFontColor #253F58
+skinparam legendFontSize 13
+skinparam nodesep 35
+skinparam ranksep 32
+skinparam padding 3
+UpdateElementStyle("person", $bgColor="#123452")
+UpdateElementStyle("system", $bgColor="#165996")
+UpdateElementStyle("external_system", $bgColor="#48586B")
+UpdateElementStyle("container", $bgColor="#165996")
+UpdateElementStyle("component", $bgColor="#00695E", $fontColor="#FFFFFF")

@@ -1,0 +1,31 @@
+@startuml
+!include style.iuml
+title C2. Контейнеры "Своей планировки" для загрузки плана и правок
+Boundary(plan, "Своя планировка", "Система") {
+    Container(web, "Веб-приложение", "Three.js", "Показывает 3D-квартиру")
+    Container(api, "API проекта", "FastAPI", "Проверяет доступ к проекту")
+    ContainerDb(db, "Журнал и версии", "PostgreSQL", "Статусы, расходы и оценки")
+    ContainerQueue(queue, "Очереди заданий", "Redis", "Загрузки, правки,\nсборки и оценки")
+    Container(files, "Файлы проекта", "Диск Linux", "Планы, шаблоны и сцены")
+    Container(worker, "Обработчик задач", "Python, RQ", "Ищет шаблон и меняет сцену")
+    Container(recognition, "Распознавание", "FastAPI, PyTorch", "Извлекает геометрию плана")
+    Container(build, "Сборка квартиры", "Blender", "Строит модель по шаблону")
+    Container(gateway, "Шлюз моделей", "Python", "Фильтрует личные данные")
+}
+System_Ext(models, "Сервисы моделей", "Выбирают действия\nи оценивают правки")
+Rel_R(web, api, "Отправляет запрос,\nскачивает сцену", "HTTPS")
+Rel_D(api, db, "Создаёт запись,\nчитает статус", "SQL")
+Rel_D(api, queue, "Ставит задание", "Redis")
+Rel_D(api, files, "Сохраняет план,\nчитает сцену", "Диск")
+Rel_U(worker, db, "Читает версии,\nпишет в журнал", "SQL")
+Rel_U(worker, queue, "Берёт задачи,\nзаказывает сборку\nи оценку", "Redis")
+Rel_U(worker, files, "Читает план,\nсохраняет сцену", "Диск")
+Rel_D(worker, recognition, "Передаёт план", "HTTP")
+Rel_D(worker, build, "Запускает сборку", "Командная строка")
+Rel_D(worker, gateway, "Запрашивает действие\nили оценку", "HTTP")
+Rel_D(gateway, models, "Передаёт запрос\nпосле проверки", "HTTPS")
+legend
+|<#165996> <color:white>Приложение или хранилище</color> |<#48586B> <color:white>Внешняя система</color> | Пунктир обозначает границу системы. |
+Стрелка идёт от инициатора запроса к получателю.
+endlegend
+@enduml
